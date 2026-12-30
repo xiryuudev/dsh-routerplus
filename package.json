@@ -1,0 +1,51 @@
+{
+  "name": "dsh-routerplus",
+  "version": "0.1.0",
+  "description": "RouterPlus model provider and Pass console for DeepSeek Harness \u2014 model catalog, per-model provider routing, usage, logs and billing.",
+  "icon": "assets/icon.svg",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib",
+    "plugin-src",
+    "assets/icon.svg",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build": "node plugin-src/host/build.mjs && node plugin-src/client/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=22.19",
+    "dsh": ">=0.4.0-rc.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.9"
+  }
+}
