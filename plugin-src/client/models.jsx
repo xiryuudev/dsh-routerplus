@@ -317,6 +317,7 @@ export function ModelsTab({ state, onState, refreshTick }) {
                       <span className="rp-chip"><strong>Context</strong> {formatContext(detail.model.contextLength)}</span>
                       <span className="rp-chip"><strong>Max out</strong> {formatContext(detail.model.maxOutputTokens)}</span>
                       <span className="rp-chip"><strong>Input</strong> {(detail.model.inputModalities || []).join(', ')}</span>
+                      <span className="rp-chip"><strong>Reasoning</strong> {detail.model.reasoning ? detail.model.reasoning.efforts.map((effort) => effort.name).join(' · ') : 'none'}</span>
                       {detail.model.released ? <span className="rp-chip"><strong>Released</strong> {detail.model.released}</span> : null}
                       {detail.model.weights ? <span className="rp-chip"><strong>Weights</strong> {detail.model.weights}</span> : null}
                     </div>

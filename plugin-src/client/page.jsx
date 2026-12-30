@@ -122,7 +122,7 @@ function ApiKeyForm({ state, onState }) {
           onChange={(event) => setValue(event.target.value)}
           aria-label="RouterPlus API key"
         />
-        <Btn variant="primary" disabled={busy || !value.trim()}>{busy ? 'Saving…' : configured ? 'Replace' : 'Save key'}</Btn>
+        <Btn variant="primary" type="submit" disabled={busy || !value.trim()}>{busy ? 'Saving…' : configured ? 'Replace' : 'Save key'}</Btn>
         {configured ? <Btn variant="ghost" onClick={remove} disabled={busy}>Remove</Btn> : null}
       </form>
       <div className="rp-small rp-muted">
@@ -456,6 +456,12 @@ export function Dashboard({ embedded = false }) {
   }, []);
 
   useEffect(() => { loadState(); }, [loadState]);
+
+  useEffect(() => {
+    const onFocus = () => { loadState(); };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadState]);
 
   const refresh = async () => {
     setRefreshing(true);

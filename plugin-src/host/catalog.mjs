@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { APP_BASE } from './paths.mjs';
+import { API_BASE, APP_BASE } from './paths.mjs';
 import { fetchPublicCatalog } from './routerplus-api.mjs';
-import { attr, decodeEntities, integer, money, ms, percent, stripTags } from './html.mjs';
+import { decodeEntities, money, ms, percent, stripTags } from './html.mjs';
+import { reasoningInfo } from './reasoning.mjs';
 
 const CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
 const STATS_TTL_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +39,7 @@ export function normalizeModel(raw) {
     released: raw.released || null,
     weights: raw.weights || null,
     inputModalities: raw.input_modalities || ['text'],
+    reasoning: reasoningInfo(raw.id) || null,
     outputModalities: raw.output_modalities || ['text'],
     contextLength: raw.context_length || null,
     maxOutputTokens: raw.max_output_tokens || null,
@@ -101,29 +103,86 @@ function writeJsonCache(file, value) {
   } catch { /* cache is best-effort */ }
 }
 
-export function createCatalog({ dataDir, fetchImpl = fetch, appBase = APP_BASE, now = () => Date.now() }) {
+export function createCatalog({ dataDir, fetchImpl = fetch, appBase = APP_BASE, apiBase = API_BASE, now = () => Date.now(), getApiKey }) {
   const cacheDir = join(dataDir, 'cache');
   const catalogFile = join(cacheDir, 'catalog.json');
+  const authFile = join(cacheDir, 'auth-models.json');
   let catalog;
+  let authCache;
   let loading;
+  let forceNext = false;
   const detailCache = new Map();
 
-  async function load({ force = false } = {}) {
+  async function loadAuthModels({ force = false } = {}) {
     if (!force) {
-      if (catalog) return catalog;
+      if (authCache) return authCache;
+      const cached = readJsonCache(authFile);
+      if (cached && now() - cached.fetchedAt < CATALOG_TTL_MS && cached.models) {
+        authCache = cached;
+        return authCache;
+      }
+    }
+    const key = await getApiKey?.().catch(() => undefined);
+    if (!key) return authCache || readJsonCache(authFile);
+    try {
+      const response = await fetchImpl(`${apiBase}/v1/models`, {
+        headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json();
+      const models = {};
+      for (const row of payload.data || []) {
+        models[row.id] = {
+          inputModalities: row.architecture?.input_modalities || null,
+          outputModalities: row.architecture?.output_modalities || null,
+          ownedBy: row.owned_by || null,
+        };
+      }
+      authCache = { fetchedAt: now(), models };
+      writeJsonCache(authFile, authCache);
+      return authCache;
+    } catch {
+      return authCache || readJsonCache(authFile);
+    }
+  }
+
+  function merged(loaded, auth) {
+    return loaded.models.map((model) => {
+      const base = { ...model, reasoning: reasoningInfo(model.id) || null };
+      if (!auth?.models) return base;
+      const info = auth.models[model.id];
+      if (!info) return { ...base, available: false };
+      return {
+        ...base,
+        inputModalities: info.inputModalities?.length ? info.inputModalities : model.inputModalities,
+        outputModalities: info.outputModalities?.length ? info.outputModalities : model.outputModalities,
+        available: true,
+      };
+    });
+  }
+
+  async function load({ force = false } = {}) {
+    if (forceNext) { force = true; forceNext = false; }
+    if (!force) {
+      if (catalog) {
+        const auth = await loadAuthModels();
+        return { ...catalog, models: merged(catalog, auth) };
+      }
       const cached = readJsonCache(catalogFile);
       if (cached && now() - cached.fetchedAt < CATALOG_TTL_MS && Array.isArray(cached.models)) {
         catalog = { fetchedAt: cached.fetchedAt, gateway: cached.gateway, models: cached.models };
-        return catalog;
+        const auth = await loadAuthModels();
+        return { ...catalog, models: merged(catalog, auth) };
       }
     }
     if (loading && !force) return loading;
     loading = (async () => {
-      const raw = await fetchPublicCatalog(fetchImpl);
+      const [raw, auth] = await Promise.all([fetchPublicCatalog(fetchImpl), loadAuthModels({ force })]);
       const models = (raw.models || []).map(normalizeModel);
       catalog = { fetchedAt: now(), gateway: raw.gateway || null, models };
       writeJsonCache(catalogFile, catalog);
-      return catalog;
+      return { ...catalog, models: merged(catalog, auth) };
     })();
     try {
       return await loading;
@@ -192,7 +251,9 @@ export function createCatalog({ dataDir, fetchImpl = fetch, appBase = APP_BASE, 
 
   function clear() {
     catalog = undefined;
+    authCache = undefined;
     detailCache.clear();
+    forceNext = true;
   }
 
   return { load, list, get, detail, stats, clear, parseModelPage };

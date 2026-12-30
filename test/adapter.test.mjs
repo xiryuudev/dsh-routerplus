@@ -7,10 +7,11 @@ const model = {
   id: 'm1',
   name: 'Model One',
   lab: 'Lab',
-  inputModalities: ['text'],
+  inputModalities: ['text', 'image'],
   outputModalities: ['text'],
   contextLength: 100000,
   maxOutputTokens: 8192,
+  reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'max', name: 'Max' }] },
   providers: [{ id: 'p1', name: 'P1' }, { id: 'p2', name: 'P2' }],
 };
 
@@ -60,6 +61,7 @@ test('chat protocol streams reasoning, text, tool calls, usage and finish with p
   assert.equal(captured.headers.authorization, 'Bearer tm_vk_test');
   assert.deepEqual(captured.body.provider, { only: ['p2', 'p1'], order: ['p2', 'p1'], allow_fallbacks: false });
   assert.equal(captured.body.stream, true);
+  assert.equal(captured.body.max_tokens, 8192);
   assert.deepEqual(captured.body.stream_options, { include_usage: true });
   assert.deepEqual(captured.body.messages, [{ role: 'user', content: 'hi' }]);
 
@@ -94,9 +96,10 @@ test('messages protocol translates Anthropic events and body', async () => {
       { type: 'message_stop' },
     ]);
   });
-  const chunks = await collect(adapter, { maxTokens: 100 });
+  const chunks = await collect(adapter, { maxTokens: 100, reasoningEffort: 'max' });
   assert.equal(captured.url, 'https://api.routerplus.com/v1/messages');
   assert.equal(captured.body.max_tokens, 100);
+  assert.deepEqual(captured.body.output_config, { effort: 'max' });
   assert.deepEqual(captured.body.messages, [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }]);
   assert.deepEqual(captured.body.provider, { only: ['p2', 'p1'], order: ['p2', 'p1'], allow_fallbacks: false });
   assert.deepEqual(chunks.map((chunk) => chunk.type), ['block-start', 'text-delta', 'block-end', 'usage', 'finish']);
@@ -116,9 +119,11 @@ test('responses protocol translates text deltas and completion usage', async () 
       { type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 20, output_tokens: 6, total_tokens: 26, input_tokens_details: { cached_tokens: 5 } } } },
     ]);
   });
-  const chunks = await collect(adapter);
+  const chunks = await collect(adapter, { reasoningEffort: 'off' });
   assert.equal(captured.url, 'https://api.routerplus.com/v1/responses');
   assert.equal(captured.body.stream, true);
+  assert.equal(captured.body.max_output_tokens, 8192);
+  assert.deepEqual(captured.body.reasoning, { effort: 'none' });
   assert.deepEqual(captured.body.provider, { only: ['p2', 'p1'], order: ['p2', 'p1'], allow_fallbacks: false });
   assert.deepEqual(chunks.map((chunk) => chunk.type), ['block-start', 'text-delta', 'text-delta', 'block-end', 'usage', 'finish']);
   assert.deepEqual(chunks[3].block, { type: 'text', text: 'Hello world' });
@@ -146,9 +151,28 @@ test('listModels returns only enabled models with modalities', async () => {
     id: 'm1',
     name: 'Model One',
     description: 'Lab · m1',
-    inputModalities: ['text'],
+    inputModalities: ['text', 'image'],
   }]);
   const resolved = await adapter.resolveModel('dsh-routerplus', 'm1');
   assert.equal(resolved.context.contextWindow, 100000);
   assert.equal(resolved.defaultMaxTokens, 8192);
+  assert.deepEqual(resolved.inputModalities, ['text', 'image']);
+  assert.deepEqual(resolved.reasoning.efforts.map((effort) => effort.id), ['off', 'low', 'max']);
+});
+
+test('chat protocol maps reasoning effort and caps max tokens to the model limit', async () => {
+  let captured;
+  const adapter = makeAdapter('chat', async (url, init) => {
+    captured = { body: JSON.parse(init.body) };
+    return sseResponse([
+      { choices: [{ delta: { content: 'ok' } }] },
+      { choices: [{ delta: {}, finish_reason: 'stop' }] },
+      '[DONE]',
+    ]);
+  });
+  await collect(adapter, { maxTokens: 100000, reasoningEffort: 'off' });
+  assert.equal(captured.body.max_tokens, 8192);
+  assert.equal(captured.body.reasoning_effort, 'none');
+  await collect(adapter, { reasoningEffort: 'max' });
+  assert.equal(captured.body.reasoning_effort, 'max');
 });

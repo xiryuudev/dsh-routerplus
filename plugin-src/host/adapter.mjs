@@ -3,6 +3,7 @@ import { LlmAdapter, LlmError, attributionHeaders } from '@deepseek-ai/dsh-llm';
 import { API_BASE, DISPLAY_NAME } from './paths.mjs';
 import { ApiError, readError } from './routerplus-api.mjs';
 import { providerControls } from './providers.mjs';
+import { wireReasoning } from './reasoning.mjs';
 import { readSse } from './sse.mjs';
 import {
   mapAnthropicUsage,
@@ -15,7 +16,18 @@ import {
   toolsToOpenAI,
 } from './convert.mjs';
 
-const DEFAULT_MAX_TOKENS = 65536;
+const FALLBACK_MAX_TOKENS = 32768;
+
+function dshInputModalities(model) {
+  const list = (model?.inputModalities || ['text']).filter((item) => item === 'text' || item === 'image');
+  return list.length > 0 ? list : ['text'];
+}
+
+function requestMaxTokens(options, model) {
+  const modelMax = model?.maxOutputTokens || undefined;
+  if (options.maxTokens === undefined) return modelMax;
+  return modelMax ? Math.min(options.maxTokens, modelMax) : options.maxTokens;
+}
 
 function mapStatusError(error, signal) {
   if (error instanceof LlmError) return error;
@@ -94,21 +106,21 @@ export class RouterPlusAdapter extends LlmAdapter {
       id: model.id,
       name: model.name,
       description: model.lab ? `${model.lab} · ${model.id}` : model.id,
-      inputModalities: model.inputModalities.filter((item) => item === 'text' || item === 'image'),
+      inputModalities: dshInputModalities(model),
     }));
   }
 
   async resolveModel(provider, modelId) {
     const model = await this.catalog.get(modelId).catch(() => undefined);
-    const maxTokens = model?.maxOutputTokens ? Math.min(model.maxOutputTokens, DEFAULT_MAX_TOKENS) : DEFAULT_MAX_TOKENS;
     return {
       provider,
       id: modelId,
       name: model?.name || modelId,
       ...(model?.lab ? { description: `${model.lab} · ${modelId}` } : {}),
-      inputModalities: (model?.inputModalities || ['text']).filter((item) => item === 'text' || item === 'image'),
+      inputModalities: dshInputModalities(model),
       ...(model?.contextLength ? { context: { contextWindow: model.contextLength } } : {}),
-      defaultMaxTokens: maxTokens,
+      ...(model?.maxOutputTokens ? { defaultMaxTokens: model.maxOutputTokens } : {}),
+      ...(model?.reasoning ? { reasoning: model.reasoning } : {}),
     };
   }
 
@@ -160,15 +172,17 @@ export class RouterPlusAdapter extends LlmAdapter {
   }
 
   async *streamChat(options, apiKey, controls) {
+    const model = await this.catalog.get(options.model).catch(() => undefined);
+    const maxTokens = requestMaxTokens(options, model);
     const body = {
       model: options.model,
       messages: toChatMessages(options, this.readImage),
       stream: true,
       stream_options: { include_usage: true },
-      ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(Array.isArray(options.stop) && options.stop.length > 0 ? { stop: options.stop } : {}),
-      ...(options.reasoningEffort !== undefined ? { reasoning_effort: String(options.reasoningEffort) } : {}),
+      ...(wireReasoning(options.reasoningEffort, 'chat') || {}),
       ...(options.sessionId !== undefined ? { session_id: String(options.sessionId) } : {}),
       ...(controls ? { provider: controls } : {}),
     };
@@ -259,7 +273,7 @@ export class RouterPlusAdapter extends LlmAdapter {
   async *streamMessages(options, apiKey, controls) {
     const converted = toAnthropicMessages(options, this.readImage);
     const model = await this.catalog.get(options.model).catch(() => undefined);
-    const maxTokens = options.maxTokens ?? Math.min(model?.maxOutputTokens || DEFAULT_MAX_TOKENS, DEFAULT_MAX_TOKENS);
+    const maxTokens = requestMaxTokens(options, model) ?? FALLBACK_MAX_TOKENS;
     const body = {
       model: options.model,
       messages: converted.messages,
@@ -268,7 +282,7 @@ export class RouterPlusAdapter extends LlmAdapter {
       stream: true,
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       ...(Array.isArray(options.stop) && options.stop.length > 0 ? { stop_sequences: options.stop } : {}),
-      ...(options.reasoningEffort !== undefined ? { output_config: { effort: String(options.reasoningEffort) } } : {}),
+      ...(wireReasoning(options.reasoningEffort, 'messages') || {}),
       ...(options.sessionId !== undefined ? { metadata: { user_id: String(options.sessionId) } } : {}),
       ...(controls ? { provider: controls } : {}),
     };
@@ -368,7 +382,7 @@ export class RouterPlusAdapter extends LlmAdapter {
       throw new LlmError('The Responses protocol does not support stop sequences', 'UNSUPPORTED_OPTION');
     }
     const model = await this.catalog.get(options.model).catch(() => undefined);
-    const maxTokens = options.maxTokens ?? Math.min(model?.maxOutputTokens || DEFAULT_MAX_TOKENS, DEFAULT_MAX_TOKENS);
+    const maxTokens = requestMaxTokens(options, model) ?? FALLBACK_MAX_TOKENS;
     const body = {
       model: options.model,
       input: toResponsesInput(options, this.readImage),
@@ -376,7 +390,7 @@ export class RouterPlusAdapter extends LlmAdapter {
       max_output_tokens: maxTokens,
       ...(systemPromptOf(options) ? { instructions: systemPromptOf(options) } : {}),
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
-      ...(options.reasoningEffort !== undefined ? { reasoning: { effort: String(options.reasoningEffort) } } : {}),
+      ...(wireReasoning(options.reasoningEffort, 'responses') || {}),
       ...(controls ? { provider: controls } : {}),
     };
     if (Array.isArray(options.tools) && options.tools.length > 0) {
@@ -516,4 +530,4 @@ export function createAdapter(options) {
   return new RouterPlusAdapter(options);
 }
 
-export { DEFAULT_MAX_TOKENS };
+export { FALLBACK_MAX_TOKENS };

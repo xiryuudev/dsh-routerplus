@@ -8,7 +8,8 @@ Use one RouterPlus API key for every model provider in DSH, control provider rou
 ## Features
 
 - **RouterPlus as a DSH model provider** — registers the `dsh-routerplus` route. Models only appear in the DSH model picker after you enable them in the dashboard.
-- **Model dashboard** — searchable catalog of all RouterPlus chat models with pricing (input / cached / output per 1M), context window, max output, modalities and lab.
+- **Model dashboard** — searchable catalog of all RouterPlus chat models with pricing (input / cached / output per 1M), context window, max output, input modalities (from the authenticated `GET /v1/models`) and lab.
+- **Complete model capabilities in DSH** — the adapter reports each model's exact context window and output limit, its input modalities (`text`, `image`) and reasoning-effort controls (Off, Minimal, Low, Medium, High, Extra high, Max) for reasoning-capable models; known non-reasoning families (GPT-4/4.1, Mistral, Llama, Granite, Gemma 1–3, Morph, ScaleDown and similar) hide the effort selector.
 - **Per-model provider routing** — for each model, toggle which providers may be used, drag them into order (or use the arrow buttons), and switch failover on or off. The plugin sends the result per request as `provider.only`, `provider.order` and `allow_fallbacks`. Models without an override use RouterPlus automatic routing. No server-side routing policy is created or changed.
 - **Provider information** — list price, TTFB p50 (24h), uptime (24h) and data-retention policy for every provider serving a model, plus an advisory route preview from `POST /v1/route`.
 - **Protocol dropdown** — Chat Completions (default), Responses, or Anthropic Messages, applied globally to DSH model requests.

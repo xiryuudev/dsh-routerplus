@@ -16,8 +16,8 @@ export { RouterPlusAdapter, createAdapter };
 export function apply(ctx, _config = {}) {
   const dataDir = resolveDataDir();
   const state = createStateStore(dataDir);
-  const catalog = createCatalog({ dataDir });
   const credentials = createCredentialAccess(ctx);
+  const catalog = createCatalog({ dataDir, getApiKey: () => credentials.apiKey() });
   const consoleClient = createConsoleClient();
 
   const readImage = (ref) => {

@@ -7,7 +7,8 @@ import test from 'node:test';
 import { normalizeOverride, providerControls } from '../plugin-src/host/providers.mjs';
 import { createStateStore, normalizeState } from '../plugin-src/host/state.mjs';
 import { cookieHeaderFromRows, normalizePastedCookie } from '../plugin-src/host/browser-session.mjs';
-import { parseModelPage } from '../plugin-src/host/catalog.mjs';
+import { createCatalog, parseModelPage } from '../plugin-src/host/catalog.mjs';
+import { reasoningInfo, supportsReasoning, wireReasoning } from '../plugin-src/host/reasoning.mjs';
 
 test('normalizeOverride keeps enabled providers in order and deduplicates', () => {
   assert.equal(normalizeOverride({ enabled: [], order: [] }), undefined);
@@ -97,4 +98,56 @@ test('parseModelPage extracts TTFB, uptime, price and retention per provider', (
   assert.equal(parsed[1].ttfbMs, 700);
   assert.equal(parsed[1].uptime, null);
   assert.equal(parsed[1].retention, 'retained');
+});
+
+
+test('reasoning capability hides known non-reasoning families and maps wire values', () => {
+  assert.equal(supportsReasoning('deepseek/deepseek-v4.1-flash-1214'), true);
+  assert.equal(supportsReasoning('gpt-6-luna'), true);
+  assert.equal(supportsReasoning('claude-sonnet-5-5'), true);
+  assert.equal(supportsReasoning('gpt-4o-mini'), false);
+  assert.equal(supportsReasoning('mistral-large-4'), false);
+  assert.equal(supportsReasoning('meta-llama/llama-3.1-8b-instruct'), false);
+  assert.equal(supportsReasoning('claude-haiku-4-5'), false);
+  assert.equal(reasoningInfo('mistral-large-4'), undefined);
+  assert.deepEqual(reasoningInfo('deepseek/deepseek-v4.1-flash-1214').efforts.map((effort) => effort.id), ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  assert.deepEqual(wireReasoning('off', 'chat'), { reasoning_effort: 'none' });
+  assert.deepEqual(wireReasoning('max', 'chat'), { reasoning_effort: 'max' });
+  assert.deepEqual(wireReasoning('off', 'messages'), { thinking: { type: 'disabled' } });
+  assert.deepEqual(wireReasoning('minimal', 'messages'), { output_config: { effort: 'low' } });
+  assert.deepEqual(wireReasoning('off', 'responses'), { reasoning: { effort: 'none' } });
+});
+
+test('catalog merges authenticated /v1/models input modalities and reasoning capability', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rp-catalog-'));
+  try {
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/models.json')) {
+        return new Response(JSON.stringify({ gateway: 'https://api.routerplus.com/v1', models: [
+          { id: 'deepseek/deepseek-v4.1-flash-1214', display_name: 'DeepSeek V4.1 Flash 1214', output_modalities: ['text'], context_length: 1040000, max_output_tokens: 943718, providers: [], pricing_usd_per_million: {} },
+          { id: 'mistral-large-4', display_name: 'Mistral Large 4', output_modalities: ['text'], context_length: 1000000, max_output_tokens: 128000, providers: [], pricing_usd_per_million: {} },
+        ] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.endsWith('/v1/models')) {
+        return new Response(JSON.stringify({ data: [
+          { id: 'deepseek/deepseek-v4.1-flash-1214', architecture: { input_modalities: ['text', 'image', 'file'], output_modalities: ['text'] } },
+          { id: 'mistral-large-4', architecture: { input_modalities: ['text'], output_modalities: ['text'] } },
+        ] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    const catalog = createCatalog({ dataDir: dir, fetchImpl, getApiKey: async () => 'tm_vk_test' });
+    const list = await catalog.list();
+    const deepseek = list.find((model) => model.id === 'deepseek/deepseek-v4.1-flash-1214');
+    assert.deepEqual(deepseek.inputModalities, ['text', 'image', 'file']);
+    assert.equal(deepseek.available, true);
+    assert.equal(deepseek.contextLength, 1040000);
+    assert.equal(deepseek.maxOutputTokens, 943718);
+    assert.ok(deepseek.reasoning);
+    const mistral = list.find((model) => model.id === 'mistral-large-4');
+    assert.equal(mistral.reasoning, null);
+    assert.deepEqual(mistral.inputModalities, ['text']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
